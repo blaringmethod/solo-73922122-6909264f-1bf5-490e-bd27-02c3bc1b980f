@@ -73,6 +73,22 @@
   .toast-msg.err { border-color: var(--err); } .toast-msg.ok { border-color: var(--ok); }
   .hint { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
   code { background: var(--bg); padding: 1px 6px; border-radius: 5px; font-size: 12px; }
+  .rp-strip { display: flex; width: 100%; height: 26px; border-radius: 8px; overflow: hidden;
+              border: 1px solid var(--line); background: var(--bg); margin-top: 10px; }
+  .rp-seg { height: 100%; display: flex; align-items: center; justify-content: center;
+            font-size: 10.5px; font-weight: 700; color: #0b1020; min-width: 2px;
+            border-right: 1px solid rgba(15,20,32,.35); cursor: default; white-space: nowrap; }
+  .rp-seg.A { background: var(--a); color: #fff; }
+  .rp-seg.B { background: var(--b); }
+  .rp-seg.none { background: repeating-linear-gradient(45deg, #3a4763, #3a4763 6px, #2c3a5c 6px, #2c3a5c 12px);
+                 color: var(--muted); }
+  .kind-badge { display: inline-block; font-size: 10.5px; padding: 1px 7px; border-radius: 99px;
+                margin: 1px 3px 1px 0; border: 1px solid var(--line); background: var(--panel2);
+                font-weight: 700; }
+  .kind-badge.mic { color: #9cc0ff; border-color: var(--a); }
+  .kind-badge.stop { color: #e5e9f5; }
+  .kind-badge.zero { color: var(--err); border-color: var(--err); }
+  .kind-badge.refund { color: var(--ok); border-color: var(--ok); }
   @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -167,6 +183,56 @@
       <thead><tr><th>#</th><th>at_ms</th><th>类型</th><th>数据</th></tr></thead>
       <tbody id="evtBody"><tr><td colspan="4" class="empty">暂无事件</td></tr></tbody>
     </table></div>
+  </section>
+
+  <section class="card full" id="replayCard">
+    <h2>⑤ 回看轨迹 Replay（录像往回拖，计时牌跟到当时位置）</h2>
+    <div class="row">
+      <div><label>窗口起点 start_ms（开场后毫秒）</label><input id="rpStart" type="number" min="0" value="0" /></div>
+      <div><label>窗口终点 end_ms（≤ 当前 as_of）</label><input id="rpEnd" type="number" min="1" placeholder="例如 5000" /></div>
+      <div style="flex:0 0 auto"><button class="btn-ghost" id="btnRpFill">取 0 → 当前时点</button></div>
+      <div style="flex:0 0 auto"><button class="btn-go" id="btnReplay">查询轨迹</button></div>
+    </div>
+    <div class="hint">
+      接口 <code>GET /api/match/replay?start_ms=&amp;end_ms=</code>（场次版
+      <code>/api/sessions/{id}/replay</code>）。回补只在原受理时点退时；无人查询时的到零也会标出；
+      同毫秒多操作取服务端处理顺序的最后状态；轨迹只读，不改动现场计时账。
+    </div>
+
+    <div id="rpResult" style="display:none">
+      <div class="rp-scrub" style="margin:14px 0 6px">
+        <input id="rpSlider" type="range" min="0" max="100" value="0" step="1" style="width:100%" />
+        <div class="row" style="align-items:center">
+          <div class="rp-pos" id="rpPos" style="font-variant-numeric:tabular-nums;font-size:13px;color:var(--muted)"></div>
+          <div style="flex:1"></div>
+          <span id="rpPill" class="speaker-pill none" style="font-size:16px;padding:4px 16px"></span>
+        </div>
+        <div class="side-grid" style="margin-top:10px">
+          <div class="side-box A">
+            <div class="side-name">甲方 A · 回看位置余时</div>
+            <div class="remaining A" id="rpRemA" style="font-size:24px">--:--.--</div>
+          </div>
+          <div class="side-box B">
+            <div class="side-name">乙方 B · 回看位置余时</div>
+            <div class="remaining B" id="rpRemB" style="font-size:24px">--:--.--</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rp-strip" id="rpStrip" title="按状态点切分的扣时区间（蓝=A 发言，橙=B 发言，灰=停表不扣）"></div>
+
+      <div class="row" style="margin:14px 0 4px"><strong style="font-size:13px;color:#cdd9f5">变化点（起点之后、终点之前；同毫秒取最后状态）</strong></div>
+      <div class="table-wrap" style="max-height:240px"><table>
+        <thead><tr><th>at_ms</th><th>变化（处理顺序）</th><th>生效后发言方</th><th>A 余时</th><th>B 余时</th><th>锁存</th></tr></thead>
+        <tbody id="rpPoints"><tr><td colspan="6" class="empty">窗口内无变化点</td></tr></tbody>
+      </table></div>
+
+      <div class="row" style="margin:14px 0 4px"><strong style="font-size:13px;color:#cdd9f5">扣时区间 intervals（转播端按录像经过积分）</strong></div>
+      <div class="table-wrap" style="max-height:200px"><table>
+        <thead><tr><th>#</th><th>[start,end)</th><th>发言方</th><th>应扣 ms</th></tr></thead>
+        <tbody id="rpIntervals"></tbody>
+      </table></div>
+    </div>
   </section>
 </main>
 
@@ -287,6 +353,112 @@ $("btnFault").onclick = () => {
     return res.snapshot;
   });
 };
+
+// --------------------------------------------------------------------------- //
+// ⑤ 回看轨迹：查询 + 录像位置拖动时计时牌跟随（纯前端按轨迹积分）
+// --------------------------------------------------------------------------- //
+const KIND_LABEL = { mic: "交麦", stop: "停表", zero: "到零", refund: "回补" };
+let lastReplay = null;
+
+function replayStateAt(traj, pos) {
+  // 锚点 = 起点状态 + 各变化点的“生效后最后状态”；锚点之间按发言方经过时间扣
+  const anchors = [{ at: traj.start_ms, state: traj.start_state }]
+    .concat(traj.points.map(p => ({ at: p.at_ms, state: p.state })));
+  let anchor = anchors[0];
+  for (const a of anchors) { if (a.at <= pos) anchor = a; else break; }
+  const s = { ...anchor.state, zero_latched: { ...(anchor.state.zero_latched || {}) } };
+  if (pos > anchor.at && s.current_side) {
+    const elapsed = pos - anchor.at;
+    const key = s.current_side === "A" ? "remaining_a_ms" : "remaining_b_ms";
+    s[key] = Math.max(0, s[key] - elapsed);
+  }
+  return s;
+}
+
+function renderReplayScrub() {
+  if (!lastReplay) return;
+  const traj = lastReplay;
+  const pos = Number($("rpSlider").value);
+  const s = replayStateAt(traj, pos);
+  $("rpPos").textContent = `录像位置 ${pos}ms（窗口 ${traj.start_ms}–${traj.end_ms}）· 相对起点 +${pos - traj.start_ms}ms`;
+  const pill = $("rpPill");
+  if (s.current_side === "A") { pill.textContent = "🎙 A 发言中"; pill.className = "speaker-pill A"; }
+  else if (s.current_side === "B") { pill.textContent = "🎙 B 发言中"; pill.className = "speaker-pill B"; }
+  else { pill.textContent = "⏸ 停表 / 无发言方"; pill.className = "speaker-pill none"; }
+  $("rpRemA").textContent = fmtMs(s.remaining_a_ms) + ` (${s.remaining_a_ms}ms)`;
+  $("rpRemB").textContent = fmtMs(s.remaining_b_ms) + ` (${s.remaining_b_ms}ms)`;
+}
+
+function renderReplay(traj) {
+  lastReplay = traj;
+  $("rpResult").style.display = "";
+
+  // 时间条：按 intervals 宽度比例
+  const span = Math.max(1, traj.end_ms - traj.start_ms);
+  $("rpStrip").innerHTML = traj.intervals.map(iv => {
+    const w = Math.max(0.4, 100 * (iv.end_ms - iv.start_ms) / span);
+    const cls = iv.speaker || "none";
+    const label = iv.speaker ? `${iv.speaker} ${iv.charged_ms}ms` : "停表";
+    const tip = `[${iv.start_ms},${iv.end_ms}) speaker=${iv.speaker || "null"} charged=${iv.charged_ms}`;
+    return `<div class="rp-seg ${cls}" style="width:${w}%" title="${escapeHtml(tip)}">${w > 6 ? label : ""}</div>`;
+  }).join("");
+
+  // 变化点表
+  const pb = $("rpPoints");
+  if (!traj.points.length) pb.innerHTML = '<tr><td colspan="6" class="empty">窗口内无变化点</td></tr>';
+  else pb.innerHTML = traj.points.map(p => {
+    const changes = p.changes.map(c => {
+      let detail = "";
+      if (c.kind === "mic") detail = `→ <span class="tag-${c.side}">${c.side}</span>${c.segment_id ? " · " + c.segment_id : ""}`;
+      else if (c.kind === "zero") detail = `<span class="tag-${c.side}">${c.side}</span> 余时耗尽${c.segment_id ? " · " + c.segment_id : ""}`;
+      else if (c.kind === "stop") detail = c.reason ? escapeHtml(c.reason) : (c.segment_id || "");
+      else if (c.kind === "refund") {
+        const tot = (c.refunds || []).reduce((n, r) => n + r.amount_ms, 0);
+        detail = `${escapeHtml(c.report_id || "")} 退合计 +${tot}ms` +
+          (c.refunds || []).map(r => ` <span class="tag-${r.side}">${r.side}+${r.amount_ms}</span>`).join("");
+      }
+      const seq = c.event_seq != null ? ` <span class="sub">seq#${c.event_seq}·order${c.order}</span>` : ` <span class="sub">order${c.order}（重建推断）</span>`;
+      return `<span class="kind-badge ${c.kind}">${KIND_LABEL[c.kind] || c.kind}</span>${detail}${seq}`;
+    }).join("<br>");
+    const st = p.state;
+    const latch = [["A", st.zero_latched && st.zero_latched.A], ["B", st.zero_latched && st.zero_latched.B]]
+      .filter(([, v]) => v).map(([side]) => `<span class="badge latch">${side}锁存</span>`).join("") || "—";
+    const spk = st.current_side ? `<span class="tag-${st.current_side}">${st.current_side}</span>` : "—";
+    return `<tr><td><b>${p.at_ms}</b></td><td>${changes}</td><td>${spk}</td>
+      <td>${st.remaining_a_ms}</td><td>${st.remaining_b_ms}</td><td>${latch}</td></tr>`;
+  }).join("");
+
+  // 区间表
+  $("rpIntervals").innerHTML = traj.intervals.map(iv => `<tr>
+    <td>${iv.index}</td><td>[${iv.start_ms}, ${iv.end_ms})（${iv.end_ms - iv.start_ms}ms）</td>
+    <td>${iv.speaker ? `<span class="tag-${iv.speaker}">${iv.speaker}</span>` : "停表 · 不扣"}</td>
+    <td><b>${iv.charged_ms}</b></td></tr>`).join("");
+
+  // 滑块：用绝对毫秒定位
+  const slider = $("rpSlider");
+  slider.min = String(traj.start_ms);
+  slider.max = String(traj.end_ms);
+  slider.step = "1";
+  slider.value = String(traj.start_ms);
+  renderReplayScrub();
+}
+
+$("btnRpFill").onclick = () => {
+  $("rpStart").value = 0;
+  $("rpEnd").value = lastSnap ? lastSnap.as_of_ms : "";
+  if (!lastSnap) toast("还没有场次状态，可先开场");
+};
+$("btnReplay").onclick = async () => {
+  const s = Number($("rpStart").value), e = Number($("rpEnd").value);
+  if (!Number.isInteger(s) || !Number.isInteger(e)) return toast("请填写整数毫秒");
+  try {
+    const traj = await api("GET", `/api/match/replay?start_ms=${s}&end_ms=${e}`);
+    renderReplay(traj);
+    toast(`轨迹已生成：${traj.point_count} 个变化点、${traj.interval_count} 个扣时区间（只读，未改动现场账）`, true);
+    $("rpCard").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (err) { toast("回看查询失败：" + err.message); }
+};
+$("rpSlider").addEventListener("input", renderReplayScrub);
 
 refresh();
 setInterval(refresh, 400);

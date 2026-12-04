@@ -7,6 +7,15 @@
 已到零的一方拿回时间后必须**重新交麦**才会开表。转播端可随时轮询，
 每次得到同一时点、同一份已生效记录的一致快照。
 
+针对“辩论录像往回拖、计时牌也要跟到当时位置”，新增**按场次回看轨迹**接口
+`GET /api/sessions/{session_id}/replay?start_ms=&end_ms=`（当前场次快捷版
+`GET /api/match/replay`）：输入开场后已过去的起止毫秒，返回起点双方余时与发言方，
+再列出窗口内因**交麦、停表、到零、回补**改变计时的时点及生效后状态
+（同一毫秒多个操作按服务端处理顺序取最后状态），并给出每个状态点到下一点/窗口
+终点的逐段扣时计划。回补只在**原受理时点**退时、不会提前显示；即使当时没有
+任何查询，实际到零时点也会被精确重建标出。轨迹由一份已生效记录只读重建，
+不推进、不改动现场计时账，多路转播可反复取长场次里的短窗口。
+
 - 技术栈：FastAPI 0.115 · Pydantic v2 · Uvicorn · Python 3.11+
 - 交互式文档：启动后打开 <http://localhost:8000/docs>（Swagger UI，可直接在页面上演示）
 - 可视化控制台：<http://localhost:8000/console>（无需构建前端，单文件原生 JS）
@@ -24,14 +33,17 @@ docker compose down                # 停止
 ```
 
 服务映射到宿主机 **8000** 端口，容器内带 `HEALTHCHECK`。
-Compose 还附带两个可选 profile：
+Compose 还附带可选 profile：
 
 ```bash
-# 容器内跑 23 个确定性测试（pytest，虚拟时钟）
+# 容器内跑 37 个确定性测试（pytest，虚拟时钟；含 14 个回看轨迹用例）
 docker compose --profile test run --rm tests
 
-# 容器内对运行中的服务跑真实计时端到端实测（32 项断言）
+# 容器内对运行中的服务跑实时计时端到端实测（32 项断言）
 docker compose --profile verify run --rm verify
+
+# 容器内跑回看轨迹端到端实测（32 项断言：跨回补时点 + 无人查询到零 + 回补后重新交麦）
+docker compose --profile replay run --rm replay-verify
 ```
 
 > 状态保存在进程内存中，因此镜像以 **单 worker** 启动（`--workers 1`）。
@@ -51,8 +63,9 @@ python3 -m uvicorn app.main:app --reload
 
 ```bash
 python3 -m pip install -r requirements-dev.txt
-python3 -m pytest -q                      # 23 passed（引擎 + HTTP，含虚拟时钟）
-python3 scripts/verify_live.py            # 对已启动的服务做真实计时实测（32 项）
+python3 -m pytest -q                      # 37 passed（引擎 + HTTP + 回看轨迹，含虚拟时钟）
+python3 scripts/verify_live.py           # 对已启动的服务做实时计时实测（32 项）
+python3 scripts/verify_replay.py        # 回看轨迹真实计时实测（32 项）
 ```
 
 ---
@@ -105,6 +118,49 @@ python3 scripts/verify_live.py            # 对已启动的服务做真实计时
 （响应中的 `as_of_ms`），快照包含同一份 segments / fault_reports / refunds / events。
 转播端轮询 `GET /api/match` 永远读到线性一致的完整状态，不会看到补报处理一半的中间态。
 
+### 回看轨迹（Replay）语义
+
+`GET /api/sessions/{session_id}/replay?start_ms=S&end_ms=E`（快捷版
+`GET /api/match/replay`）把录像窗口 `[S, E)` 重建成一条计时牌轨迹。实现是
+`app/replay.py` 中的**纯函数重建器**：引擎在锁内复制一份不可变的已生效记录
+（事件流、退还明细、额度、当前偏移），释放锁后在锁外计算，全程不读时钟推进、
+不调用 `advance`、不写任何账本——所以轨迹请求既不推进现场计时账，也不阻塞
+现场交麦/停表/补报；同一窗口、同一份记录永远返回同一结果，多路转播可各自反复
+取长场次里的短窗口。
+
+轨迹契约与关键时序：
+
+- **窗口约定**：半开区间 `[start_ms, end_ms)`；`0 <= start_ms < end_ms`，
+  且 `end_ms <= 服务端当前已进行时长`，否则 `409 REPLAY_WINDOW_NOT_ELAPSED`
+  （与故障补报“只受理已过去时段”一致）。
+- **`start_state`**：起点当刻的双方余时、`current_side`、`clock_running`、
+  `zero_latched`（含起点当刻生效的操作）；**`end_state`** 同理覆盖终点当刻。
+- **`points`**：严格位于 `(start_ms, end_ms)` 内、因四类原因改变计时的时点，
+  每条 `changes[]` 标注 `kind ∈ {mic, stop, zero, refund}`、毫秒 `at_ms`、
+  关联 `event_seq`（实时事件流序号）与明细（交麦方/段 ID、退还笔等）。
+- **同毫秒多操作取最后状态**：标记按 `(at_ms, event_seq)` 排序，到零在推进中
+  先于同一时刻的操作效果产生（与引擎内 `advance` 先结算、后处理操作的顺序一致）；
+  同一毫秒的全部效果按服务端处理顺序应用后，`point.state` 只给**最后状态**，
+  逐条过程保留在 `changes`（带 `order`）。
+- **扣时计划 `intervals`**：边界为 `[start] + 各变化点时刻 + [end]`；
+  每个区间 `speaker` 非空时 `charged_ms = end - start`（转播端按录像经过时间
+  扣该方余时），`speaker=null`（停表、到零等待、回补后尚未重新交麦）时
+  `charged_ms=0`。控制台⑤号卡片的拖动条即按此规则在前端积分，拖动录像位置时
+  计时牌实时跟随。
+- **回补不提前**：`refund` 点的 `at_ms` 取 `fault_reported` 事件时刻
+  （= 报告的 `reported_at_ms` 原受理时点），与故障区间自身的 `[start_ms,end_ms)`
+  无关；受理之前的任何录像位置都看不到该笔退还（测试与实测均核对）。
+- **无人查询的到零也标出**：重建器按 1ms/ms 推进发言区间并在余额耗尽处精确
+  插入 `zero` 点（`at_ms = 段起点 + 累计实扣`，跨受理中途的回补也正确），
+  不依赖现场是否跑过懒结算或存在 `auto_zero` 事件。实测中轨迹推断零时点与
+  回放后现场第一次结算产生的 `auto_zero` 事件**逐毫秒相等**。
+- **到零回补后仍须重新交麦**：轨迹状态机同样维护 `zero_latched`——zero/refund
+  都不改发言方；只有后续 `mic` 效果清除锁存并开启新段。因此“回补受理 → 重新交麦”
+  之间的区间始终是 `speaker=null, charged_ms=0`。
+- 轨迹终点状态与现场在同一虚拟/墙钟时点懒结算后的快照（余时、发言方、锁存）
+  一致；`tests/test_replay.py` 的随机交叉核对与 `scripts/verify_replay.py`
+  真实计时实测分别覆盖这一点。
+
 ### 余额恒等式（可用于核对）
 
 ```
@@ -123,6 +179,7 @@ remaining_X_ms = quota_X_ms − Σ segments.charged_ms(side=X) + Σ refunds.amou
 | --- | --- | --- |
 | `POST` | `/api/match/start` | 开场，body `{quota_a_ms, quota_b_ms, name?}`，默认各 10 分钟 |
 | `GET` | `/api/match` | 当前场次完整快照（转播端轮询） |
+| `GET` | `/api/match/replay?start_ms=&end_ms=` | **当前场次回看轨迹**（窗口内变化点 + 逐段扣时计划，只读） |
 | `POST` | `/api/match/mic` | 交麦 `{side:"A"\|"B"}` |
 | `POST` | `/api/match/stop` | 停表（body 可省略，或 `{reason?}`） |
 | `POST` | `/api/match/faults` | 补报故障 `{start_ms, end_ms, note?}`，返回报告+退还+快照 |
@@ -135,12 +192,14 @@ remaining_X_ms = quota_X_ms − Σ segments.charged_ms(side=X) + Σ refunds.amou
 | `POST /api/sessions` | 创建场次 |
 | `GET /api/sessions` | 列出全部场次 |
 | `GET /api/sessions/{session_id}` | 场次快照 |
+| `GET /api/sessions/{session_id}/replay?start_ms=&end_ms=` | **按场次取回看轨迹**（另有隐藏别名 `/trajectory`） |
 | `POST /api/sessions/{session_id}/mic` | 交麦 |
 | `POST /api/sessions/{session_id}/stop` | 停表 |
 | `POST /api/sessions/{session_id}/fault-reports` | 补报故障 |
 
 另有直觉别名（不出现在 schema 文档中）：`POST /api/start`、`GET /api/state`、
-`POST /api/mic`、`POST /api/stop`、`POST /api/fault`。
+`POST /api/mic`、`POST /api/stop`、`POST /api/fault`，以及回看别名
+`GET /api/match/trajectory`、`GET /api/sessions/{id}/trajectory`。
 
 错误响应统一为：
 
@@ -149,7 +208,8 @@ remaining_X_ms = quota_X_ms − Σ segments.charged_ms(side=X) + Σ refunds.amou
 ```
 
 业务错误码：`SESSION_NOT_FOUND`(404)、`INVALID_INTERVAL`(422)、`INVALID_SIDE`(422)、
-`FAULT_INTERVAL_NOT_ELAPSED`(409)、`SIDE_EXHAUSTED`(409)；请求体校验错误为 FastAPI 默认 422。
+`FAULT_INTERVAL_NOT_ELAPSED`(409)、`REPLAY_WINDOW_NOT_ELAPSED`(409，回看终点晚于当前已进行时长)、
+`SIDE_EXHAUSTED`(409)；请求体/查询参数校验错误为 FastAPI 默认 422。
 
 ### curl 走一遍“跨双方重叠回补 + 到零后回补”
 
@@ -200,8 +260,38 @@ curl -s $BASE/api/match | python3 -m json.tool # remaining_a_ms=1500，current_s
 curl -s -X POST $BASE/api/match/mic -H 'Content-Type: application/json' -d '{"side":"A"}'
 ```
 
-自动化的等价实测（含断言与独立重算）见 `scripts/verify_live.py`，
-其最近一次运行结果记录在 [`VERIFICATION.md`](./VERIFICATION.md)。
+回看轨迹（录像拖回演示；窗口端点用服务端 `as_of_ms` 或段边界对齐）：
+
+```bash
+BASE=http://localhost:8000
+
+# 取整场 [0, 当前) 的轨迹：起点状态 + 全部内部变化点 + 逐段扣时计划
+curl -s "$BASE/api/match/replay?start_ms=0&end_ms=3000" | python3 -m json.tool
+
+# 按场次取（多场并存时）；短窗口可被多路转播反复拉取
+SID=$(curl -s $BASE/api/sessions | python3 -c "import json,sys; print(json.load(sys.stdin)['sessions'][0]['session_id'])")
+curl -s "$BASE/api/sessions/$SID/replay?start_ms=1200&end_ms=2600" | python3 -m json.tool
+
+# 典型返回（真实实测数据，见 VERIFICATION.md）：
+# start_state@0  : {remaining_a_ms:1500, current_side:null}      # 首次交麦在 1ms
+# points@1      : mic A        -> state current_side=A
+# points@1501   : zero A       -> remaining_a=0, current_side=null, zero_latched.A=true（无人查询也标出）
+# points@1596   : refund +1500 -> remaining_a=1500, current_side=null（回补只在受理时点生效）
+# points@2002   : mic A        -> current_side=A, latch 清除（必须重新交麦）
+# points@2507   : stop         -> remaining_a=995
+# intervals     : [1,1501) A 扣1500；[1501,1596) 停表0；[1596,2002) 回补后未交麦 0；
+#                 [2002,2507) A 扣505；其余停表 0
+```
+
+在 <http://localhost:8000/docs> 打开 **“回看轨迹”** 分组，直接在
+`GET /api/sessions/{session_id}/replay` 的 “Try it out” 里填 `start_ms/end_ms`
+即可演示；<http://localhost:8000/console> 的 **⑤ 回看轨迹** 卡片还提供可拖动的
+录像位置滑块，拖动时计时牌按轨迹区间实时积分跟随。
+
+自动化的等价实测（含断言与独立重算）见 `scripts/verify_live.py`（实时记账 32 项）
+与 `scripts/verify_replay.py`（回看轨迹 32 项，含跨回补时点、无人查询到零、
+回补后重新交麦、同窗重复一致性与接缝核对），其最近一次运行结果记录在
+[`VERIFICATION.md`](./VERIFICATION.md)。
 
 ---
 
@@ -210,18 +300,22 @@ curl -s -X POST $BASE/api/match/mic -H 'Content-Type: application/json' -d '{"si
 ```
 app/
   main.py            # FastAPI 应用、路由、异常映射、CORS、/docs、/console
-  engine.py          # 计时状态机、段账本、故障并集与退还算法（线程安全，时钟可注入）
-  schemas.py         # Pydantic v2 请求/响应模型（OpenAPI 契约）
+  engine.py          # 计时状态机、段账本、故障并集与退还算法、replay_window 只读复制（线程安全，时钟可注入）
+  replay.py          # 回看轨迹纯重建器：记录副本 → 变化点分组/同毫秒最后状态/到零推断/扣时区间（无副作用）
+  schemas.py         # Pydantic v2 请求/响应模型（OpenAPI 契约，含 ReplayTrajectory 等）
   store.py          # 内存场次注册表（当前单场 + 多场）
   clock.py          # SystemClock（单调毫秒）/ FakeClock（测试）
-  static/console.html  # 单文件演示控制台
+  static/console.html  # 单文件演示控制台（含⑤回看轨迹卡片与拖动跟随）
 tests/
   test_engine.py    # 17 个引擎用例（含 3 个参数化）：虚拟时钟覆盖全部语义 + 300 步随机不变量
   test_api.py        # 6 个 HTTP 用例：TestClient + FakeClock、错误码、并发轮询一致性
+  test_replay.py     # 14 个回看轨迹用例：起点状态/变化点/区间、跨回补+无人查询到零、
+                     # 回补后重新交麦、同毫秒顺序、只读确定性、随机交叉核对、HTTP 契约/错误码
 scripts/
-  verify_live.py     # 真实服务/真实墙钟的 32 项端到端实测（标准库，零依赖）
+  verify_live.py     # 真实服务/真实墙钟的 32 项实时记账端到端实测（标准库，零依赖）
+  verify_replay.py   # 真实服务/真实墙钟的 32 项回看轨迹端到端实测（标准库，零依赖）
 Dockerfile
-docker-compose.yml   # debate-timer + verify/test 可选 profile
+docker-compose.yml   # debate-timer + verify / replay-verify / test 可选 profile
 requirements.txt / requirements-dev.txt
 pytest.ini
 ```
@@ -231,18 +325,28 @@ pytest.ini
 **已实现**：双方额度；交麦 A/B（幂等重复交同一方）；停表；按实际经过扣时；
 到零精确自动停表 + 锁存；故障区间校验（过去时段）；跨多段/跨双方按实扣重叠分别退还；
 区间并集去重（重叠补报只退一次、重复报告零退还）；回补只改余时；
-到零回补后须重新交麦；一致快照供转播轮询；OpenAPI `/docs`；可视化控制台；
-Docker Compose（含 healthcheck 与 verify/test profile）；23 个自动化测试 + 32 项真实 HTTP 实测。
+到零回补后须重新交麦；一致快照供转播轮询；OpenAPI `/docs`；可视化控制台
+（含回看轨迹拖动演示）；Docker Compose（含 healthcheck 与 verify / replay-verify /
+test profile）；**按场次回看轨迹 API**（起点双方余时与发言方、窗口内四类变化点及
+同毫秒最后状态、逐段扣时计划、回补按受理时点生效、无人查询到零精确标出、
+回补后重新交麦规则、只读不改动现场账、短窗口可反复取）；
+37 个自动化测试 + 32 项实时记账实测 + 32 项回看轨迹实测。
 
 **已知限制 / 未完成项**：
 
 - 状态为**进程内存**且要求单 worker：容器重启数据丢失，不支持多副本水平扩展；
-  生产化需把 `SessionRegistry`/引擎账本持久化到 SQLite/Redis/Postgres（引擎已与存储解耦）。
+  生产化需把 `SessionRegistry`/引擎账本持久化到 SQLite/Redis/Postgres（引擎已与存储解耦；
+  回看重建器只依赖记录副本，换存储后同样适用）。
+- 回看轨迹基于“请求时刻已生效的全部记录”重建：若回看之后又收到新的补报，
+  同一历史窗口的轨迹会包含新补报（但其退时仍落在该补报的**受理时点**）；
+  接口不提供“记录版本号 / 按某个历史快照版本回看”的版本化能力（`as_of_ms` 仅标示
+  本次依据记录的服务端时点）。
 - 无认证/鉴权与操作审计用户体系；CORS 全开放（便于转播端接入，公网部署前需收敛）。
 - 时间基准为服务端单调时钟；补报偏移由计时员按“开场”对齐填写，
   未做客户端时钟同步/签名。若未来需要多终端对时，可增加 `GET /api/match` 返回
   `as_of_ms` 与服务端墙钟时间供客户端校准。
-- 未做“整场结束/结算报告/导出”等赛事运营功能（当前 `stop` 即停止计时，无终场状态机）。
-- 本沙箱无 Docker 运行时（无 docker 命令、无 root、user namespace 被禁），
-  因此 Compose 未在该环境实际 `up`；已做 YAML 语法校验，并用与容器相同的
-  Uvicorn 命令 + 锁定依赖在本机完成全部运行与实测（详见 VERIFICATION.md）。
+- 未做“整场结束/结算报告/导出”等赛事运营功能（当前 `stop` 即停止计时，无终场状态机）；
+  回看窗口终点不得超过服务端当前已进行时长（不提供纯未来推演）。
+- 本沙箱无 Docker 运行时（无 `docker` 命令、无 root、user namespace 被禁），
+  因此 Compose 未在该环境实际 `up`；已做 YAML 语法/结构校验，并用与容器相同的
+  Uvicorn 命令 + 锁定依赖在本机完成全部运行与两套实测（详见 VERIFICATION.md）。

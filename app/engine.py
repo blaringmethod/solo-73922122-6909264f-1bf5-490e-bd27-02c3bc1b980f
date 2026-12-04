@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .clock import Clock, SystemClock
+from .replay import ReplayRecords, ReplayEvent, ReplayRefund, build_replay_trajectory
 
 SIDE_A = "A"
 SIDE_B = "B"
@@ -69,6 +70,11 @@ class SideExhaustedError(TimerError):
 class SessionNotFoundError(TimerError):
     status_code = 404
     code = "SESSION_NOT_FOUND"
+
+
+class ReplayWindowNotElapsedError(TimerError):
+    status_code = 409
+    code = "REPLAY_WINDOW_NOT_ELAPSED"
 
 
 # --------------------------------------------------------------------------- #
@@ -488,6 +494,59 @@ class DebateEngine:
                 "refunds": [self._refund_dict(r) for r in refunds],
                 "snapshot": self._build_snapshot(now),
             }
+
+    # ------------------------------------------------------------------ #
+    # 回看轨迹（只读重建，不推进/不改写现场账）
+    # ------------------------------------------------------------------ #
+    def replay_window(self, start_ms: int, end_ms: int) -> dict[str, Any]:
+        """重建窗口 ``[start_ms, end_ms)`` 的回看轨迹。
+
+        在锁内只做一次记录一致性复制，随后在锁外调用纯函数
+        :func:`app.replay.build_replay_trajectory`；本方法**不**调用
+        :meth:`advance`、不修改余额/段/事件，因此多路转播反复取短窗口时，
+        现场交麦/停表/补报不会被轨迹计算阻塞或改动。
+        """
+
+        start_ms = int(start_ms)
+        end_ms = int(end_ms)
+        if start_ms < 0 or end_ms <= start_ms:
+            raise InvalidIntervalError(
+                f"回看窗口非法：需要 0 <= start_ms < end_ms，"
+                f"收到 [{start_ms}, {end_ms})"
+            )
+
+        with self._lock:
+            now = self.now_offset_ms()
+            records = ReplayRecords(
+                session_id=self.session_id,
+                quota_a_ms=self.quota_ms[SIDE_A],
+                quota_b_ms=self.quota_ms[SIDE_B],
+                events=tuple(
+                    ReplayEvent(seq=e.seq, at_ms=e.at_ms, type=e.type, data=dict(e.data))
+                    for e in self.events
+                ),
+                refunds=tuple(
+                    ReplayRefund(
+                        id=r.id,
+                        report_id=r.report_id,
+                        side=r.side,
+                        amount_ms=r.amount_ms,
+                        segment_id=r.segment_id,
+                        overlap_start_ms=r.overlap_start_ms,
+                        overlap_end_ms=r.overlap_end_ms,
+                    )
+                    for r in self.refunds
+                ),
+                server_now_ms=now,
+            )
+
+        if end_ms > now:
+            raise ReplayWindowNotElapsedError(
+                f"回看终点 {end_ms}ms 晚于服务端当前已进行时长 {now}ms；"
+                "只能回看已经过去（已录制）的窗口"
+            )
+
+        return build_replay_trajectory(records, start_ms, end_ms)
 
     # ------------------------------------------------------------------ #
     # 快照

@@ -6,8 +6,11 @@
 #
 # 端到端实测（跨双方重叠回补 + 到零后回补，真实计时）：
 #   docker compose --profile verify run --rm verify
+# 回看轨迹实测（跨回补时点 + 无人查询到零 + 回补后重新交麦）：
+#   docker compose --profile replay run --rm replay-verify
 # 或在宿主机执行：
 #   python3 scripts/verify_live.py --base-url http://127.0.0.1:8000
+#   python3 scripts/verify_replay.py --base-url http://127.0.0.1:8000
 #
 # 容器内跑确定性单元/API 测试（无需宿主机装依赖）：
 #   docker compose --profile test run --rm tests
@@ -48,6 +51,20 @@ services:
     volumes:
       - ./scripts:/app/scripts:ro
     command: ["python", "/app/scripts/verify_live.py", "--base-url", "http://debate-timer:8000"]
+
+  # 可选：回看轨迹 Replay 端到端实测（跨回补时点 / 无人查询到零 / 回补后重新交麦）
+  replay-verify:
+    image: debate-timer:1.0.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["replay"]
+    depends_on:
+      debate-timer:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/app/scripts:ro
+    command: ["python", "/app/scripts/verify_replay.py", "--base-url", "http://debate-timer:8000"]
 
   # 可选：容器内运行 pytest（挂载源码，临时补齐测试依赖）
   tests:
