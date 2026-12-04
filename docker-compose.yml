@@ -1,0 +1,65 @@
+# 自由辩论单场计时 API —— Docker Compose 启动
+#
+#   docker compose up --build          # 启动服务，然后打开 http://localhost:8000/docs
+#   docker compose logs -f             # 查看日志
+#   docker compose down                # 停止
+#
+# 端到端实测（跨双方重叠回补 + 到零后回补，真实计时）：
+#   docker compose --profile verify run --rm verify
+# 或在宿主机执行：
+#   python3 scripts/verify_live.py --base-url http://127.0.0.1:8000
+#
+# 容器内跑确定性单元/API 测试（无需宿主机装依赖）：
+#   docker compose --profile test run --rm tests
+
+services:
+  debate-timer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: debate-timer:1.0.0
+    container_name: debate-timer
+    ports:
+      - "8000:8000"
+    environment:
+      - TZ=Asia/Shanghai
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)"
+      interval: 5s
+      timeout: 4s
+      retries: 12
+      start_period: 3s
+
+  # 可选：一次性端到端验证容器（仅在 verify profile 下启动）
+  verify:
+    image: debate-timer:1.0.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["verify"]
+    depends_on:
+      debate-timer:
+        condition: service_healthy
+    volumes:
+      - ./scripts:/app/scripts:ro
+    command: ["python", "/app/scripts/verify_live.py", "--base-url", "http://debate-timer:8000"]
+
+  # 可选：容器内运行 pytest（挂载源码，临时补齐测试依赖）
+  tests:
+    image: debate-timer:1.0.0
+    build:
+      context: .
+      dockerfile: Dockerfile
+    profiles: ["test"]
+    volumes:
+      - .:/app
+    working_dir: /app
+    command:
+      - sh
+      - -c
+      - pip install -q pytest==8.3.4 httpx==0.28.1 && python -m pytest -q

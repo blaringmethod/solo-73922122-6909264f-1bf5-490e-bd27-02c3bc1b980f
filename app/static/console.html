@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>自由辩论单场计时 · 控制台</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #182033; --panel2: #1f2a44; --line: #2c3a5c;
+    --txt: #e8edf9; --muted: #9fb0d0; --a: #4f8cff; --b: #ff8a4c;
+    --ok: #34d399; --warn: #fbbf24; --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+         background: var(--bg); color: var(--txt); }
+  header { padding: 14px 22px; display: flex; align-items: center; gap: 14px;
+           border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 700; }
+  header a { color: var(--a); text-decoration: none; font-size: 13px; }
+  header .spacer { flex: 1; }
+  #pollState { font-size: 12px; color: var(--muted); }
+  main { padding: 18px 22px 60px; max-width: 1180px; margin: 0 auto; display: grid;
+         grid-template-columns: 1fr 1fr; gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+          padding: 16px; }
+  .card h2 { margin: 0 0 12px; font-size: 15px; color: #cdd9f5; letter-spacing: .5px; }
+  .full { grid-column: 1 / -1; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  input, select { width: 100%; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
+          background: var(--bg); color: var(--txt); font-size: 14px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+  .row > div { flex: 1; min-width: 120px; }
+  button { cursor: pointer; border: none; border-radius: 9px; padding: 10px 16px;
+           font-size: 14px; font-weight: 600; color: #0b1020; transition: transform .05s, opacity .2s; }
+  button:active { transform: scale(.97); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  .btn-a { background: var(--a); color: #fff; }
+  .btn-b { background: var(--b); color: #1b1008; }
+  .btn-stop { background: #e5e9f5; }
+  .btn-go { background: var(--ok); }
+  .btn-ghost { background: var(--panel2); color: var(--txt); border: 1px solid var(--line); }
+  .big-speaker { text-align: center; padding: 10px 0 4px; }
+  .speaker-pill { display: inline-block; font-size: 26px; font-weight: 800; padding: 10px 28px;
+          border-radius: 999px; border: 2px solid var(--line); color: var(--muted); }
+  .speaker-pill.A { background: rgba(79,140,255,.16); border-color: var(--a); color: #bcd4ff; }
+  .speaker-pill.B { background: rgba(255,138,76,.16); border-color: var(--b); color: #ffd2b8; }
+  .speaker-pill.none { background: rgba(159,176,208,.1); }
+  .side-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .side-box { border-radius: 10px; padding: 14px; border: 1px solid var(--line); background: var(--panel2); }
+  .side-box.A { border-top: 3px solid var(--a); }
+  .side-box.B { border-top: 3px solid var(--b); }
+  .side-name { font-weight: 700; font-size: 15px; }
+  .remaining { font-size: 30px; font-weight: 800; margin: 4px 0 2px; font-variant-numeric: tabular-nums; }
+  .remaining.A { color: #9cc0ff; } .remaining.B { color: #ffc39e; }
+  .sub { font-size: 12px; color: var(--muted); line-height: 1.7; font-variant-numeric: tabular-nums; }
+  .bar { height: 8px; border-radius: 99px; background: var(--bg); overflow: hidden; margin: 8px 0; }
+  .bar > i { display: block; height: 100%; border-radius: 99px; transition: width .3s; }
+  .bar.A > i { background: var(--a); } .bar.B > i { background: var(--b); }
+  .badge { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 99px; margin-left: 6px; }
+  .badge.latch { background: rgba(251,191,36,.18); color: var(--warn); border: 1px solid rgba(251,191,36,.5); }
+  .badge.run { background: rgba(52,211,153,.16); color: var(--ok); border: 1px solid rgba(52,211,153,.5); }
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line);
+           font-variant-numeric: tabular-nums; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  .table-wrap { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+  .tag-A { color: #9cc0ff; font-weight: 700; } .tag-B { color: #ffc39e; font-weight: 700; }
+  .empty { color: var(--muted); font-size: 13px; padding: 14px; text-align: center; }
+  #toast { position: fixed; right: 18px; bottom: 18px; max-width: 420px; display: flex;
+           flex-direction: column; gap: 8px; z-index: 50; }
+  .toast-msg { padding: 11px 14px; border-radius: 10px; font-size: 13px; line-height: 1.5;
+               box-shadow: 0 8px 30px rgba(0,0,0,.45); border: 1px solid var(--line); background: var(--panel2); }
+  .toast-msg.err { border-color: var(--err); } .toast-msg.ok { border-color: var(--ok); }
+  .hint { font-size: 12px; color: var(--muted); margin-top: 8px; line-height: 1.6; }
+  code { background: var(--bg); padding: 1px 6px; border-radius: 5px; font-size: 12px; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>🎤 自由辩论单场计时</h1>
+  <a href="/docs" target="_blank">Swagger /docs</a>
+  <a href="/openapi.json" target="_blank">OpenAPI</a>
+  <span class="spacer"></span>
+  <span id="pollState">连接中…</span>
+</header>
+
+<main>
+  <section class="card">
+    <h2>① 开场（双方额度）</h2>
+    <div class="row">
+      <div><label>场次名称</label><input id="name" placeholder="自由辩论决赛（可选）" /></div>
+    </div>
+    <div class="row">
+      <div><label>甲方 A 额度（秒）</label><input id="qa" type="number" min="1" value="600" /></div>
+      <div><label>乙方 B 额度（秒）</label><input id="qb" type="number" min="1" value="600" /></div>
+      <div style="flex:0 0 auto"><button class="btn-go" id="btnStart">开场 / 重开</button></div>
+    </div>
+    <div class="hint">重开会替换“当前场次”；旧场次仍可用 <code>/api/sessions/{id}</code> 访问。</div>
+  </section>
+
+  <section class="card">
+    <h2>② 计时员操作</h2>
+    <div class="big-speaker"><span id="speakerPill" class="speaker-pill none">未开场 / 已停表</span></div>
+    <div class="row" style="margin-top:10px">
+      <div style="flex:1"><button class="btn-a" style="width:100%" id="btnMicA">交麦给 A（甲方）</button></div>
+      <div style="flex:1"><button class="btn-b" style="width:100%" id="btnMicB">交麦给 B（乙方）</button></div>
+      <div style="flex:1"><button class="btn-stop" style="width:100%" id="btnStop">停表</button></div>
+    </div>
+    <div class="hint">到零会自动停表并锁存该方；之后即使故障回补了时间，也必须再次点“交麦”才开表。</div>
+  </section>
+
+  <section class="card full">
+    <h2>③ 话筒故障补报（开场后的起止毫秒，只受理已过去时段；重叠补报只退一次）</h2>
+    <div class="row">
+      <div><label>故障开始 start_ms</label><input id="fStart" type="number" min="0" placeholder="例如 12000" /></div>
+      <div><label>故障结束 end_ms</label><input id="fEnd" type="number" min="1" placeholder="例如 18500" /></div>
+      <div style="flex:0 0 auto">
+        <button class="btn-ghost" id="btnFill">用当前时点填充</button>
+      </div>
+      <div><label>备注</label><input id="fNote" placeholder="话筒无声 / 换人时发现（可选）" /></div>
+      <div style="flex:0 0 auto"><button class="btn-go" id="btnFault">提交补报</button></div>
+    </div>
+    <div class="hint">
+      可先在“发言段”表中查看各段 <code>start_ms / charged_ms</code>，用段边界构造跨双方的故障区间；
+      重复提交重叠区间不会重复退还。
+    </div>
+  </section>
+
+  <section class="card full">
+    <h2>④ 双方余时（转播端轮询视图，约 400ms 刷新）</h2>
+    <div class="side-grid">
+      <div class="side-box A">
+        <div class="side-name">甲方 A / 正方 <span id="latchA"></span><span id="runA"></span></div>
+        <div class="remaining A" id="remA">--:--.--</div>
+        <div class="bar A"><i id="barA" style="width:0%"></i></div>
+        <div class="sub" id="subA"></div>
+      </div>
+      <div class="side-box B">
+        <div class="side-name">乙方 B / 反方 <span id="latchB"></span><span id="runB"></span></div>
+        <div class="remaining B" id="remB">--:--.--</div>
+        <div class="bar B"><i id="barB" style="width:0%"></i></div>
+        <div class="sub" id="subB"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>发言段 Segments（实扣区间）</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>ID</th><th>方</th><th>start</th><th>end</th><th>实扣ms</th><th>结束原因</th><th>已退ms</th></tr></thead>
+      <tbody id="segBody"><tr><td colspan="7" class="empty">暂无记录</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="card">
+    <h2>故障报告与退还明细</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>报告</th><th>区间 [s,e)</th><th>新增/重叠ms</th><th>退还（方/段/金额）</th></tr></thead>
+      <tbody id="faultBody"><tr><td colspan="4" class="empty">暂无补报</td></tr></tbody>
+    </table></div>
+  </section>
+
+  <section class="card full">
+    <h2>事件流 Events</h2>
+    <div class="table-wrap" style="max-height:200px"><table>
+      <thead><tr><th>#</th><th>at_ms</th><th>类型</th><th>数据</th></tr></thead>
+      <tbody id="evtBody"><tr><td colspan="4" class="empty">暂无事件</td></tr></tbody>
+    </table></div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let lastSnap = null;
+
+function fmtMs(ms) {
+  if (ms === null || ms === undefined) return "—";
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  const milli = ms % 1000;
+  return `${String(m).padStart(2,"0")}:${String(s).padStart(2,"0")}.${String(milli).padStart(3,"0")}`;
+}
+function toast(msg, ok = false) {
+  const box = $("toast");
+  const el = document.createElement("div");
+  el.className = "toast-msg " + (ok ? "ok" : "err");
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 5200);
+}
+async function api(method, path, body) {
+  const opts = { method, headers: { "Accept": "application/json" } };
+  if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+  const res = await fetch(path, opts);
+  let payload = null;
+  try { payload = await res.json(); } catch (e) { /* non-json */ }
+  if (!res.ok) {
+    const d = payload && payload.detail;
+    const msg = (d && (d.message || d.code)) ? `${d.code || ""} ${d.message || ""}`.trim()
+              : (`HTTP ${res.status}`);
+    throw new Error(msg);
+  }
+  return payload;
+}
+
+function render(s) {
+  lastSnap = s;
+  $("pollState").textContent = `session ${s.session_id.slice(0,14)}… · as_of ${s.as_of_ms}ms · ${new Date().toLocaleTimeString()}`;
+  const pill = $("speakerPill");
+  if (s.current_side === "A") { pill.textContent = "🎙 甲方 A 发言中"; pill.className = "speaker-pill A"; }
+  else if (s.current_side === "B") { pill.textContent = "🎙 乙方 B 发言中"; pill.className = "speaker-pill B"; }
+  else { pill.textContent = "⏸ 停表（无发言方）"; pill.className = "speaker-pill none"; }
+
+  for (const [side, rem, quota, charged, refunded] of [
+      ["A", s.remaining_a_ms, s.quota_a_ms, s.charged_a_ms, s.refunded_a_ms],
+      ["B", s.remaining_b_ms, s.quota_b_ms, s.charged_b_ms, s.refunded_b_ms]]) {
+    $("rem" + side).textContent = fmtMs(rem) + ` (${rem}ms)`;
+    $("bar" + side).style.width = Math.max(0, Math.min(100, 100 * rem / quota)) + "%";
+    $("sub" + side).innerHTML =
+      `额度 ${fmtMs(quota)} · 毛扣 ${fmtMs(charged)} · 已退 ${fmtMs(refunded)}<br>` +
+      `恒等式：额度 − 毛扣 + 退还 = ${quota} − ${charged} + ${refunded} = <b>${quota - charged + refunded}</b>`;
+    $("latch" + side).innerHTML = s.zero_latched[side] ? '<span class="badge latch">到零锁存·需重新交麦</span>' : "";
+    $("run" + side).innerHTML = s.current_side === side ? '<span class="badge run">开表中</span>' : "";
+  }
+
+  const segBody = $("segBody");
+  if (!s.segments.length) segBody.innerHTML = '<tr><td colspan="7" class="empty">暂无记录</td></tr>';
+  else segBody.innerHTML = s.segments.map(g => `<tr>
+    <td>${g.id}</td><td class="tag-${g.side}">${g.side}</td>
+    <td>${g.start_ms}</td><td>${g.end_ms ?? "（开放）"}</td>
+    <td><b>${g.charged_ms}</b></td><td>${g.close_reason ?? "—"}</td><td>${g.refunded_ms}</td></tr>`).join("");
+
+  const faultBody = $("faultBody");
+  if (!s.fault_reports.length) faultBody.innerHTML = '<tr><td colspan="4" class="empty">暂无补报</td></tr>';
+  else {
+    faultBody.innerHTML = s.fault_reports.map(r => {
+      const rs = s.refunds.filter(x => x.report_id === r.id)
+        .map(x => `<span class="tag-${x.side}">${x.side} +${x.amount_ms}</span>（${x.segment_id}，[${x.overlap_start_ms},${x.overlap_end_ms})）`).join("<br>") || "无重叠实扣时段";
+      return `<tr><td>${r.id}</td><td>[${r.start_ms}, ${r.end_ms})<br><span class="sub">报于 ${r.reported_at_ms}${r.note ? " · " + escapeHtml(r.note) : ""}</span></td>
+        <td>新增 ${r.newly_covered_ms}<br>重叠免退 ${r.already_covered_ms}</td><td>${rs}</td></tr>`;
+    }).join("");
+  }
+
+  const evtBody = $("evtBody");
+  const evts = [...s.events].slice(-12).reverse();
+  evtBody.innerHTML = evts.length ? evts.map(e => `<tr><td>${e.seq}</td><td>${e.at_ms}</td><td>${e.type}</td>
+    <td class="sub">${escapeHtml(JSON.stringify(e.data))}</td></tr>`).join("")
+    : '<tr><td colspan="4" class="empty">暂无事件</td></tr>';
+}
+function escapeHtml(t) { return String(t).replace(/[&<>"]/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;" }[c])); }
+
+async function refresh() {
+  try { render(await api("GET", "/api/match")); $("pollState").style.color = "var(--ok)"; }
+  catch (e) { $("pollState").textContent = "尚未开场（POST /api/match/start）"; $("pollState").style.color = "var(--warn)"; }
+}
+
+async function action(fn, okMsg) {
+  try { const s = await fn(); render(s); if (okMsg) toast(okMsg, true); }
+  catch (e) { toast(e.message); }
+}
+
+$("btnStart").onclick = () => action(async () => {
+  const qa = Math.max(1, Number($("qa").value || 600)) * 1000;
+  const qb = Math.max(1, Number($("qb").value || 600)) * 1000;
+  return await api("POST", "/api/match/start", { quota_a_ms: qa, quota_b_ms: qb, name: $("name").value || null });
+}, "新场次已开场");
+$("btnMicA").onclick = () => action(() => api("POST", "/api/match/mic", { side: "A" }), "已交麦给 A");
+$("btnMicB").onclick = () => action(() => api("POST", "/api/match/mic", { side: "B" }), "已交麦给 B");
+$("btnStop").onclick = () => action(() => api("POST", "/api/match/stop", {}), "已停表");
+$("btnFill").onclick = () => {
+  if (!lastSnap) return toast("还没有场次状态");
+  const end = lastSnap.as_of_ms;
+  $("fEnd").value = end;
+  $("fStart").value = Math.max(0, end - 5000);
+};
+$("btnFault").onclick = () => {
+  const start = Number($("fStart").value), end = Number($("fEnd").value);
+  if (!Number.isInteger(start) || !Number.isInteger(end)) return toast("请填写整数毫秒");
+  action(async () => {
+    const res = await api("POST", "/api/match/faults", { start_ms: start, end_ms: end, note: $("fNote").value || null });
+    render(res.snapshot);
+    const total = res.refunds.reduce((n, r) => n + r.amount_ms, 0);
+    toast(`补报已受理：新增覆盖 ${res.report.newly_covered_ms}ms，本次退还合计 ${total}ms（${res.refunds.length} 笔）`, true);
+    return res.snapshot;
+  });
+};
+
+refresh();
+setInterval(refresh, 400);
+</script>
+</body>
+</html>
